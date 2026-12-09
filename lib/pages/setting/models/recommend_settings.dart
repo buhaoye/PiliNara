@@ -111,7 +111,7 @@ List<SettingsModel> get recommendSettings => [
       RecommendFilter.videoTagRegExp = value;
       RecommendFilter.enableVideoTagFilter = value.isNotEmpty;
     },
-    banScope: 'App推荐、热门、排行榜、相关视频',
+    banScope: 'App推荐、热门、排行榜、相关视频、搜索视频（需开启开关）',
   ),
   getListUidWithNameModel(
     title: '推荐屏蔽用户',
@@ -223,9 +223,17 @@ List<SettingsModel> get recommendSettings => [
     defaultVal: false,
     onChanged: (value) => RecommendFilter.applyFilterToSearch = value,
   ),
+  SwitchModel(
+    title: '标签过滤也应用于搜索结果',
+    subtitle: '对综合和视频搜索中的视频应用标签黑名单，白名单用户豁免',
+    leading: const Icon(Icons.label_off_outlined),
+    setKey: SettingBoxKey.applyVideoTagFilterToSearch,
+    defaultVal: false,
+    onChanged: (value) => RecommendFilter.applyVideoTagFilterToSearch = value,
+  ),
   WidgetModel(
     searchTitle: '推荐过滤说明',
-    searchSubtitle: '手动搜索、链接跳转不受过滤器影响',
+    searchSubtitle: '搜索过滤可单独开启',
     child: Builder(
       builder: (context) {
         final theme = Theme.of(context);
@@ -233,7 +241,7 @@ List<SettingsModel> get recommendSettings => [
           dense: true,
           subtitle: Text(
             '¹ 由于接口未提供关注信息，无法豁免相关视频中的已关注Up。\n\n'
-            '* 手动搜索、链接跳转等均不受过滤器影响。\n'
+            '* 搜索过滤可单独开启，通过链接直接打开视频不经过搜索过滤。\n'
             '* 推荐流屏蔽用户优先于白名单生效。\n'
             '* 白名单用户与动态流/评论区共享，白名单优先于常规过滤。\n'
             '* 设定较严苛的条件可导致推荐项数锐减或多次请求，请酌情选择。\n'

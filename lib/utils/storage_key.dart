@@ -85,6 +85,7 @@ abstract final class SettingBoxKey {
       applyFilterToHotVideos = 'applyFilterToHotVideos',
       applyFilterToRankVideos = 'applyFilterToRankVideos',
       applyFilterToSearch = 'applyFilterToSearch',
+      applyVideoTagFilterToSearch = 'applyVideoTagFilterToSearch',
       autoUpdate = 'autoUpdate',
       preReleaseUpdate = 'preReleaseUpdate',
       skipVersion = 'skipVersion',

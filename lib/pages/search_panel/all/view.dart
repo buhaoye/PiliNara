@@ -59,9 +59,8 @@ class _SearchAllPanelState
       return super.buildSuccess(response);
     }
 
-    final filteredVideos = controller.filterKeywords(
-      response ?? const <SearchVideoItemModel>[], getTitle,
-      getTags: getTags,
+    final filteredVideos = filterResults(
+      response ?? const <SearchVideoItemModel>[],
     );
     final filteredActivities = controller.filterKeywords(
       activities, (item) => item.title,

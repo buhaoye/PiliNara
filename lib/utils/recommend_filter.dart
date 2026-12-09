@@ -12,6 +12,7 @@ abstract final class RecommendFilter {
   static bool applyFilterToHotVideos = Pref.applyFilterToHotVideos;
   static bool applyFilterToRankVideos = Pref.applyFilterToRankVideos;
   static bool applyFilterToSearch = Pref.applyFilterToSearch;
+  static bool applyVideoTagFilterToSearch = Pref.applyVideoTagFilterToSearch;
 
   static List<RegExp> rcmdRegExp = Pref.compileBanWord(Pref.banWordForRecommend);
   static bool enableFilter = rcmdRegExp.isNotEmpty;
@@ -87,6 +88,9 @@ abstract final class RecommendFilter {
     Pref.banWordForVideoTag,
   );
   static bool enableVideoTagFilter = videoTagRegExp.isNotEmpty;
+
+  static bool get searchVideoTagFilterEnabled =>
+      applyVideoTagFilterToSearch && enableVideoTagFilter;
 
   /// bvid -> 标签名列表（会话内 LRU 缓存，命中后移到表尾）
   static final Map<String, List<String>> _videoTagCache = {};
@@ -193,16 +197,11 @@ abstract final class RecommendFilter {
       return false;
     }
     final tags = cachedVideoTags(bvid);
-    if (tags == null || tags.isEmpty) {
-      return false;
-    }
-    for (final tag in tags) {
-      if (videoTagRegExp.hasMatch(tag)) {
-        return true;
-      }
-    }
-    return false;
+    return tags != null && matchesVideoTags(tags);
   }
+
+  static bool matchesVideoTags(Iterable<String> tags) =>
+      tags.any(videoTagRegExp.hasMatch);
 
   static bool searchShouldRemove(int? mid, String title) {
     if (!applyFilterToSearch) return false;

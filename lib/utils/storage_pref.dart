@@ -1229,6 +1229,11 @@ abstract final class Pref {
     defaultValue: false,
   );
 
+  static bool get applyVideoTagFilterToSearch => _setting.get(
+    SettingBoxKey.applyVideoTagFilterToSearch,
+    defaultValue: false,
+  );
+
   static bool get enableBackgroundPlay =>
       _setting.get(SettingBoxKey.enableBackgroundPlay, defaultValue: true);
 

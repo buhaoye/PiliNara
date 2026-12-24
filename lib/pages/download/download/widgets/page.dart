@@ -32,6 +32,10 @@ class PageInfoItem<T extends MultiSelectData> extends StatelessWidget {
     required this.enableMultiSelect,
     required this.progress,
     required this.updatePageDm,
+    required this.updatePageSeg,
+    required this.updatePageVolume,
+    required this.updatePagePlayInfo,
+    required this.updatePageSeasonInfo,
   });
 
   final BaseMultiSelectMixin<T> controller;
@@ -44,6 +48,10 @@ class PageInfoItem<T extends MultiSelectData> extends StatelessWidget {
   final bool enableMultiSelect;
   final ChangeNotifier progress;
   final ValueChanged<DownloadPageInfo> updatePageDm;
+  final ValueChanged<DownloadPageInfo> updatePageSeg;
+  final ValueChanged<DownloadPageInfo> updatePageVolume;
+  final ValueChanged<DownloadPageInfo> updatePagePlayInfo;
+  final ValueChanged<DownloadPageInfo> updatePageSeasonInfo;
 
   @override
   Widget build(BuildContext context) {
@@ -78,6 +86,34 @@ class PageInfoItem<T extends MultiSelectData> extends StatelessWidget {
                 updatePageDm(pageInfo);
               },
               child: const Text('更新弹幕', style: TextStyle(fontSize: 14)),
+            ),
+            DialogOption(
+              onPressed: () {
+                Get.back();
+                updatePageSeg(pageInfo);
+              },
+              child: const Text('更新片段'),
+            ),
+            DialogOption(
+              onPressed: () {
+                Get.back();
+                updatePageSeasonInfo(pageInfo);
+              },
+              child: const Text('更新合集信息'),
+            ),
+            DialogOption(
+              onPressed: () {
+                Get.back();
+                updatePageVolume(pageInfo);
+              },
+              child: const Text('更新音量均衡'),
+            ),
+            DialogOption(
+              onPressed: () {
+                Get.back();
+                updatePagePlayInfo(pageInfo);
+              },
+              child: const Text('更新字幕、分段信息'),
             ),
           ],
         ),
@@ -164,12 +200,16 @@ class PageInfoItem<T extends MultiSelectData> extends StatelessWidget {
                       crossAxisAlignment: .end,
                       mainAxisAlignment: .spaceBetween,
                       children: [
-                        Text(
-                          '${pageInfo.entries.fold(0, (p, n) => p + n.totalBytes).formatSize}  ${pageInfo.entries.first.ownerName ?? ""}',
-                          style: TextStyle(
-                            fontSize: 12,
-                            height: 1.6,
-                            color: colorScheme.outline,
+                        Expanded(
+                          child: Text(
+                            '${pageInfo.entries.fold(0, (p, n) => p + n.totalBytes).formatSize}  ${pageInfo.entries.first.ownerName ?? ""}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              height: 1.6,
+                              color: colorScheme.outline,
+                            ),
                           ),
                         ),
                         pageInfo.entries.first.moreBtn(

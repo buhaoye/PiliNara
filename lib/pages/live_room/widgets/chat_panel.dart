@@ -347,6 +347,12 @@ class LiveRoomChatPanel extends StatelessWidget {
           child: Text(item.name, style: const TextStyle(fontSize: 13)),
         ),
         const CustomPopupMenuDivider(height: 1),
+        if (item.text.isNotEmpty)
+          CustomPopupMenuItem(
+            height: 38,
+            onTap: () => Utils.copyText(item.text),
+            child: const Text('复制弹幕文本', style: TextStyle(fontSize: 13)),
+          ),
         CustomPopupMenuItem(
           height: 38,
           onTap: () => Utils.copyText(Utils.jsonEncoder.convert(item.toJson())),
@@ -357,7 +363,7 @@ class LiveRoomChatPanel extends StatelessWidget {
           onTap: () => Get.toNamed('/member?mid=${item.extra.mid}'),
           child: const Text('去TA的个人空间', style: TextStyle(fontSize: 13)),
         ),
-        if (liveRoomController.isLogin) ...[
+        if (liveRoomController.isMainLogin) ...[
           CustomPopupMenuItem(
             height: 38,
             onTap: () => liveRoomController.onAtUser(item),

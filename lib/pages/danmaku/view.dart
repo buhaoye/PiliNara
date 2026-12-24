@@ -65,7 +65,7 @@ class _PlDanmakuState extends State<PlDanmaku> {
       if (widget.isFileSource) {
         _plDanmakuController.initFileDmIfNeeded();
       } else {
-        _plDanmakuController.queryDanmaku(
+        _plDanmakuController.scheduleInitialSegment(
           DmUtils.calcSegment(playerController.positionInMilliseconds),
         );
       }
@@ -141,8 +141,17 @@ class _PlDanmakuState extends State<PlDanmaku> {
     if (currentDanmakuList != null) {
       final blockColorful = DanmakuOptions.blockColorful;
       final danmakuWeight = DanmakuOptions.danmakuWeight;
+      final filters = playerController.filters;
+      final filterEnabled = DanmakuOptions.danmakuFilterEnabled && !filters.isEmpty;
+      final markThreshold = Pref.mergeDanmakuMarkThreshold;
+      final preferredCountPosition = switch (Pref.mergeDanmakuMarkPosition) {
+        0 => DanmakuCountPosition.hidden,
+        2 => DanmakuCountPosition.tail,
+        _ => DanmakuCountPosition.head,
+      };
       for (DanmakuElem e in currentDanmakuList) {
         if (e.weight < danmakuWeight) continue;
+        if (filterEnabled && !e.isSelf && filters.remove(e)) continue;
         if (e.mode == 7) {
           if (kDebugMode &&
               !_loggedEarlySpecialDanmaku &&
@@ -169,14 +178,7 @@ class _PlDanmakuState extends State<PlDanmaku> {
             );
           } catch (_) {}
         } else {
-          final displayCount = e.count > Pref.mergeDanmakuMarkThreshold
-              ? e.count
-              : null;
-          final preferredCountPosition = switch (Pref.mergeDanmakuMarkPosition) {
-            0 => DanmakuCountPosition.hidden,
-            2 => DanmakuCountPosition.tail,
-            _ => DanmakuCountPosition.head,
-          };
+          final displayCount = e.count > markThreshold ? e.count : null;
           final countPosition = displayCount == null
               ? DanmakuCountPosition.hidden
               : preferredCountPosition;

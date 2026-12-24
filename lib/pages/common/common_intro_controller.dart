@@ -7,6 +7,7 @@ import 'package:PiliPlus/http/video.dart';
 import 'package:PiliPlus/models/common/video/source_type.dart';
 import 'package:PiliPlus/models_new/fav/fav_folder/data.dart';
 import 'package:PiliPlus/models_new/video/video_detail/data.dart';
+import 'package:PiliPlus/models_new/video/video_detail/episode.dart';
 import 'package:PiliPlus/models_new/video/video_detail/stat_detail.dart';
 import 'package:PiliPlus/models_new/video/video_tag/data.dart';
 import 'package:PiliPlus/pages/video/controller.dart';
@@ -27,7 +28,11 @@ import 'package:material_ui/material_ui.dart';
 abstract class CommonIntroController extends GetxController
     with GetSingleTickerProviderStateMixin, TripleMixin, FavMixin {
   late final String heroTag;
-  late String bvid;
+
+  int get aid => videoDetailCtr.aid;
+  String get bvid => videoDetailCtr.bvid;
+  RxInt get cid => videoDetailCtr.cid;
+  late final videoDetailCtr = Get.find<VideoDetailController>(tag: heroTag);
 
   // 是否稍后再看
   late final RxBool hasLater;
@@ -57,29 +62,51 @@ abstract class CommonIntroController extends GetxController
 
   void queryVideoIntro();
 
+  bool get hasEpisodes;
+
   bool prevPlay({bool manual = false});
   bool nextPlay({bool manual = false});
 
   void actionShareVideo(BuildContext context);
 
+  void onChangeEpisode(BaseEpisodeItem episode);
+
   // 同时观看
   final bool isShowOnlineTotal = Pref.enableOnlineTotal;
   // 当前分P弹幕数
   final bool isShowDmCount = Pref.enableDmCount;
+  bool _fullscreenOnlineTotal = false;
+  bool get _needsOnlineTotal => isShowOnlineTotal || _fullscreenOnlineTotal;
+
+  // 是否正在进入应用内小窗
+  bool isEnteringPip = false;
+  bool _resourcesDisposed = false;
+  int _pendingStaleRouteDeletes = 0;
+
+  /// Pop 收起动画未结束即被新页面复用时，标记即将到达的旧路由延迟删除，
+  /// 防止旧路由 dispose 误关闭已复用的活跃 controller。
+  void expectStaleRouteDelete() {
+    _pendingStaleRouteDeletes++;
+  }
+
+  void setFullscreenOnlineTotal(bool show) {
+    if (_fullscreenOnlineTotal == show) return;
+    final wasNeeded = _needsOnlineTotal;
+    _fullscreenOnlineTotal = show;
+    if (!wasNeeded && _needsOnlineTotal) {
+      startTimer();
+    } else if (wasNeeded && !_needsOnlineTotal) {
+      cancelTimer();
+    }
+  }
   late final RxString total = '1'.obs;
   Timer? timer;
-
-  late final RxInt cid;
-
-  late final videoDetailCtr = Get.find<VideoDetailController>(tag: heroTag);
 
   @override
   void onInit() {
     super.onInit();
     final args = Get.arguments;
     heroTag = args['heroTag'];
-    bvid = args['bvid'];
-    cid = RxInt(args['cid']);
     hasLater = RxBool(
       args['viewLater'] ?? args['sourceType'] == SourceType.watchLater,
     );
@@ -89,9 +116,14 @@ abstract class CommonIntroController extends GetxController
   }
 
   void startTimer() {
-    if (isShowOnlineTotal) {
+    if (isClosed) return;
+    if (_needsOnlineTotal) {
       queryOnlineTotal();
       timer ??= Timer.periodic(const Duration(seconds: 10), (Timer timer) {
+        if (isClosed) {
+          cancelTimer();
+          return;
+        }
         queryOnlineTotal();
       });
     }
@@ -104,22 +136,52 @@ abstract class CommonIntroController extends GetxController
 
   // 查看同时在看人数
   Future<void> queryOnlineTotal() async {
-    if (!isShowOnlineTotal) {
+    if (isClosed || !_needsOnlineTotal) {
       return;
     }
     final result = await VideoHttp.onlineTotal(
-      aid: IdUtils.bv2av(bvid),
+      aid: aid,
       bvid: bvid,
       cid: cid.value,
     );
-    if (result case Success(:final response)) {
-      total.value = response;
+    if (!isClosed) {
+      if (result case Success(:final response)) {
+        total.value = response;
+      }
     }
+  }
+
+  /// 子类覆写以释放自身持有的资源（如 ValueNotifier / ScrollController）；
+  /// 由 [onClose] 与 [disposeAfterPip] 经幂等门控统一调用。
+  @protected
+  void disposeIntroResources() {}
+
+  /// 退休小窗保活的旧简介 controller：路由 pop 时 onClose 因 isEnteringPip
+  /// 跳过了清理，小窗关闭或被抢占后在此补执行资源释放（含在线人数轮询定时器）。
+  void disposeAfterPip() {
+    isEnteringPip = false;
+    _pendingStaleRouteDeletes = 0;
+    cancelTimer();
+    if (_resourcesDisposed) return;
+    _resourcesDisposed = true;
+    disposeIntroResources();
+    super.onClose();
   }
 
   @override
   void onClose() {
+    if (_pendingStaleRouteDeletes > 0) {
+      _pendingStaleRouteDeletes--;
+      $reopenLifeCycle();
+      return;
+    }
+    if (isEnteringPip) {
+      return;
+    }
     cancelTimer();
+    if (_resourcesDisposed) return;
+    _resourcesDisposed = true;
+    disposeIntroResources();
     super.onClose();
   }
 
@@ -156,7 +218,7 @@ abstract class CommonIntroController extends GetxController
 
   Future<void> viewLater() async {
     final res = await (hasLater.value
-        ? UserHttp.toViewDel(aids: IdUtils.bv2av(bvid).toString())
+        ? UserHttp.toViewDel(aids: aid)
         : UserHttp.toViewLater(bvid: bvid));
     if (res.isSuccess) hasLater.toggle();
   }
@@ -247,7 +309,7 @@ mixin FavMixin on TripleMixin {
             this.hasFav.toggle();
             SmartDialog.showToast(hasFav ? '已从默认收藏夹中移除' : '已加入默认收藏夹');
           } else {
-            res.toast();
+            result.toast();
           }
         } else {
           SmartDialog.dismiss();

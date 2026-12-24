@@ -108,6 +108,7 @@ jobs:
 
           printf "生成 spec 文件...\n"
           cat > "$RPM_BUILD_ROOT/SPECS/pilinara.spec" <<EOF
+          %global debug_package %{nil}
           Name:           pilinara
           Version:        ${{ env.version }}
           Release:        1%{?dist}

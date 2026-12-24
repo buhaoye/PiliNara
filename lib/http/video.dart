@@ -8,7 +8,6 @@ import 'package:PiliPlus/http/browser_ua.dart';
 import 'package:PiliPlus/http/constants.dart';
 import 'package:PiliPlus/http/init.dart';
 import 'package:PiliPlus/http/loading_state.dart';
-import 'package:PiliPlus/http/login.dart';
 import 'package:PiliPlus/models/common/account_type.dart';
 import 'package:PiliPlus/models/common/video/video_type.dart';
 import 'package:PiliPlus/models/home/rcmd/result.dart';
@@ -45,22 +44,51 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show compute;
 import 'package:protobuf/protobuf.dart';
 
+class HotVideoListData {
+  const HotVideoListData({
+    required this.list,
+    required this.noMore,
+    required this.rawCount,
+  });
+
+  final List<HotVideoItemModel> list;
+  final bool noMore;
+  final int rawCount;
+}
+
 /// view层根据 status 判断渲染逻辑
 abstract final class VideoHttp {
-  static RegExp zoneRegExp = RegExp(
-    Pref.parseBanWordToRegex(Pref.banWordForZone),
-    caseSensitive: false,
-  );
-  static bool enableFilter = zoneRegExp.pattern.isNotEmpty;
+  static List<RegExp> zoneRegExp = Pref.compileBanWord(Pref.banWordForZone);
+  static bool enableFilter = zoneRegExp.isNotEmpty;
 
   // 首页推荐视频
+  //
+  // [desktop] 为 true 时沿用同一个公开网页接口，改用哔哩哔哩官方 Windows
+  // 客户端（Electron 版）首页实际发送的参数组合：plat=1、feed_version=V1、
+  // fresh_type 表示操作类型（0 初次 / 3 刷新 / 4 加载更多）、x_num 与 y_num
+  // 为可视网格的行列数、pc_wx_install 等标记。参数取自该客户端自身渲染层的
+  // 请求代码，不涉及私有接口与设备指纹。
   static Future<LoadingState<List<RcmdVideoItemModel>>> rcmdVideoList({
     required int ps,
     required int freshIdx,
+    bool desktop = false,
   }) async {
-    final res = await Request().get(
-      Api.recommendListWeb,
-      queryParameters: await WbiSign.makSign({
+    final Map<String, Object> params;
+    if (desktop) {
+      params = <String, Object>{
+        'plat': 1,
+        'feed_version': 'V1',
+        'ps': ps,
+        'fresh_idx': freshIdx,
+        // 0 初次进入、3 下拉刷新、4 加载更多
+        'fresh_type': freshIdx == 0 ? 0 : 4,
+        'x_num': 3,
+        'y_num': 4,
+        'pc_wx_install': 0,
+        'pc_wx_gm_install': 0,
+      };
+    } else {
+      params = <String, Object>{
         'version': 1,
         'feed_version': 'V8',
         'homepage_ver': 1,
@@ -68,7 +96,11 @@ abstract final class VideoHttp {
         'fresh_idx': freshIdx,
         'brush': freshIdx,
         'fresh_type': 4,
-      }),
+      };
+    }
+    final res = await Request().get(
+      Api.recommendListWeb,
+      queryParameters: await WbiSign.makSign(params),
     );
     if (res.data['code'] == 0) {
       List<RcmdVideoItemModel> list = <RcmdVideoItemModel>[];
@@ -160,7 +192,7 @@ abstract final class VideoHttp {
       queryParameters: params,
       options: Options(
         headers: {
-          'buvid': LoginHttp.buvid,
+          'buvid': Accounts.get(.recommend).buvid,
           'fp_local': '1111111111111111111111111111111111111111111111111111111111111111',
           'fp_remote': '1111111111111111111111111111111111111111111111111111111111111111',
           'session_id': '11111111',
@@ -191,7 +223,7 @@ abstract final class VideoHttp {
   }
 
   // 最热视频
-  static Future<LoadingState<List<HotVideoItemModel>>> hotVideoList({
+  static Future<LoadingState<HotVideoListData>> hotVideoList({
     required int pn,
     required int ps,
   }) async {
@@ -200,31 +232,45 @@ abstract final class VideoHttp {
       queryParameters: {'pn': pn, 'ps': ps},
     );
     if (res.data['code'] == 0) {
+      final data = res.data['data'];
+      final rawList = data is Map ? data['list'] as List? : null;
+      final noMore =
+          (data is Map && data['no_more'] == true) ||
+          rawList == null ||
+          rawList.isEmpty;
       List<HotVideoItemModel> list = <HotVideoItemModel>[];
-      final applyFullFilter = RecommendFilter.applyFilterToHotVideos;
-      for (final i in res.data['data']['list']) {
-        final mid = safeToInt(i['owner']?['mid']);
-        final isWhitelisted = RecommendFilter.isWhitelisted(mid);
-        // 分区关键词过滤（始终生效，上游原始行为）
-        if (enableFilter &&
-            !isWhitelisted &&
-            i['tname'] != null &&
-            zoneRegExp.hasMatch(i['tname'])) {
-          continue;
-        }
-        if (applyFullFilter) {
-          // 开关开启：全局黑名单 + 完整过滤（时长、播放量、点赞率、标题关键词、推荐屏蔽用户）
-          if (!isWhitelisted &&
-              GlobalData().blackMids.contains(i['owner']['mid'])) {
+      if (rawList != null) {
+        final applyFullFilter = RecommendFilter.applyFilterToHotVideos;
+        for (final i in rawList) {
+          final mid = safeToInt(i['owner']?['mid']);
+          final isWhitelisted = RecommendFilter.isWhitelisted(mid);
+          // 分区关键词过滤（始终生效，上游原始行为）
+          if (enableFilter &&
+              !isWhitelisted &&
+              i['tname'] != null &&
+              zoneRegExp.hasMatch(i['tname'])) {
             continue;
           }
-          final item = HotVideoItemModel.fromJson(i);
-          if (!RecommendFilter.filterAll(item)) list.add(item);
-        } else {
-          list.add(HotVideoItemModel.fromJson(i));
+          if (applyFullFilter) {
+            // 开关开启：全局黑名单 + 完整过滤（时长、播放量、点赞率、标题关键词、推荐屏蔽用户）
+            if (!isWhitelisted &&
+                GlobalData().blackMids.contains(i['owner']['mid'])) {
+              continue;
+            }
+            final item = HotVideoItemModel.fromJson(i);
+            if (!RecommendFilter.filterAll(item)) list.add(item);
+          } else {
+            list.add(HotVideoItemModel.fromJson(i));
+          }
         }
       }
-      return Success(list);
+      return Success(
+        HotVideoListData(
+          list: list,
+          noMore: noMore,
+          rawCount: rawList?.length ?? 0,
+        ),
+      );
     } else {
       return Error(res.data['message']);
     }
@@ -243,76 +289,45 @@ abstract final class VideoHttp {
     required VideoType videoType,
     String? language,
     bool voiceBalance = false,
+    bool fallback = false,
   }) async {
-    final Map<String, dynamic> params;
-    Map<String, dynamic>? data;
-
-    switch (videoType) {
-      case .ugc || .pugv:
-        final dmImgStr = Utils.base64EncodeRandomString(16, 64);
-        final dmCoverImgStr = Utils.base64EncodeRandomString(32, 128);
-        params = await WbiSign.makSign({
-          'avid': ?avid,
-          'bvid': ?bvid,
-          'ep_id': ?epid,
-          'season_id': ?seasonId,
-          'cid': cid,
-          'qn': qn,
-          // 获取所有格式的视频
-          'fnval': 4048,
-          'fourk': 1,
-          'fnver': 0,
-          'voice_balance': voiceBalance ? 1 : 0,
-          'gaia_source': 'pre-load',
-          'isGaiaAvoided': true,
-          'web_location': 1315873,
-          if (videoType == .pugv) ...const {
-            'biz_type': 'pugv',
-            'scene': 'normal',
-            'from_client': 'BROWSER',
-            'drm_tech_type': 0,
-            'app_id': 100,
-          },
-          // 免登录查看1080p
-          if (tryLook) 'try_look': 1,
-          'dm_img_list': '[]',
-          'dm_img_str': dmImgStr,
-          'dm_cover_img_str': dmCoverImgStr,
-          'dm_img_inter': '{"ds":[],"wh":[0,0,0],"of":[0,0,0]}',
-          'cur_language': ?language,
-        });
-      case .pgc:
-        final video = Accounts.video;
-        params = await WbiSign.makSign({
-          'x-bili-locale-json':
-              '{"c_locale":{"language":"zh-Hans"},"always_translate":false}',
-          'x-bili-device-req-json': '{"platform":"web","device":"pc","spmid":"666.25","mobi_app":"web_cn"}',
-          if (video.isLogin) 'csrf': video.csrf,
-        });
-        data = {
-          "scene": "normal",
-          "video_index": {
-            "bvid": null,
-            "cid": null,
-            "ogv_season_id": seasonId,
-            "ogv_episode_id": epid,
-          },
-          "video_param": {"qn": qn},
-          "player_param": const {
-            "fnver": 0,
-            "fnval": 4048,
-            "drm_tech_type": 0,
-            "app_id": 100,
-          },
-        };
-    }
+    final dmImgStr = Utils.base64EncodeRandomString(16, 64);
+    final dmCoverImgStr = Utils.base64EncodeRandomString(32, 128);
+    final params = await WbiSign.makSign({
+      'avid': ?avid,
+      'bvid': ?bvid,
+      'ep_id': ?epid,
+      'season_id': ?seasonId,
+      'cid': cid,
+      'qn': qn,
+      // 获取所有格式的视频
+      'fnval': 4048,
+      'fourk': 1,
+      'fnver': 0,
+      'voice_balance': voiceBalance ? 1 : 0,
+      'gaia_source': 'pre-load',
+      'isGaiaAvoided': true,
+      'web_location': 1315873,
+      if (videoType != .ugc && !fallback) ...{
+        'biz_type': ?videoType.bizType,
+        'scene': 'normal',
+        'from_client': 'BROWSER',
+        'drm_tech_type': 0,
+        'app_id': 100,
+      },
+      // 免登录查看1080p
+      if (tryLook) 'try_look': 1,
+      'dm_img_list': '[]',
+      'dm_img_str': dmImgStr,
+      'dm_cover_img_str': dmCoverImgStr,
+      'dm_img_inter': '{"ds":[],"wh":[0,0,0],"of":[0,0,0]}',
+      'cur_language': ?language,
+    });
 
     try {
-      final res = await Request().request(
-        videoType.api,
-        data: data,
+      final res = await Request().get(
+        fallback ? videoType.fallbackApi : videoType.api,
         queryParameters: params,
-        options: Options(method: videoType.method),
       );
 
       if (res.data['code'] == 0) {
@@ -321,7 +336,8 @@ abstract final class VideoHttp {
           case .ugc:
             data = PlayUrlModel.fromJson(res.data['data']);
 
-          case .pgc || .pugv:
+          // ogv
+          case .pgc || .pugv when !fallback:
             final result = res.data['data'];
             final videoInfo = result['video_info'];
             if (videoInfo != null) {
@@ -332,12 +348,40 @@ abstract final class VideoHttp {
                     progress['current_watch_progress'] ??
                     progress['current_progress'];
               }
+            } else if (result['arc']?['is_drm'] == true) {
+              return await videoUrl(
+                avid: avid,
+                bvid: bvid,
+                cid: cid,
+                qn: qn,
+                epid: epid,
+                seasonId: seasonId,
+                tryLook: tryLook,
+                videoType: videoType,
+                language: language,
+                voiceBalance: voiceBalance,
+                fallback: true,
+              );
             } else {
               final reason = result['not_playable_reason'];
               if (reason != null) {
                 return Error(_parseVideoErr(reason['code'], reason['message']));
+              } else {
+                return Error(result.toString());
               }
             }
+
+          case .pgc:
+            final result = res.data['result'];
+            data = PlayUrlModel.fromJson(result['video_info'])
+              ..lastPlayTime =
+                  result['play_view_business_info']?['user_status']?['watch_progress']?['current_watch_progress'];
+
+          case .pugv:
+            final result = res.data['data'];
+            data = PlayUrlModel.fromJson(result)
+              ..lastPlayTime =
+                  result['play_view_business_info']?['user_status']?['watch_progress']?['current_watch_progress'];
         }
         return Success(data);
       } else if (epid != null && videoType == .ugc) {
@@ -350,6 +394,9 @@ abstract final class VideoHttp {
           seasonId: seasonId,
           tryLook: tryLook,
           videoType: .pgc,
+          language: language,
+          voiceBalance: voiceBalance,
+          fallback: fallback,
         );
       }
       return Error(_parseVideoErr(res.data['code'], res.data['message']));
@@ -933,6 +980,7 @@ abstract final class VideoHttp {
     required int cid,
     dynamic seasonId,
     dynamic epId,
+    CancelToken? cancelToken,
   }) async {
     assert(aid != null || bvid != null);
     final res = await Request().get(
@@ -944,6 +992,7 @@ abstract final class VideoHttp {
         'season_id': ?seasonId,
         'ep_id': ?epId,
       }),
+      cancelToken: cancelToken,
     );
     if (res.data['code'] == 0) {
       return Success(PlayInfoData.fromJson(res.data['data']));
@@ -956,7 +1005,7 @@ abstract final class VideoHttp {
     String subtitleUrl, {
     SubtitleFormat format = .vtt,
   }) async {
-    final res = await Request().get("https:$subtitleUrl");
+    final res = await Request().get(subtitleUrl.http2https);
     if (res.data?['body'] case List list) {
       switch (format) {
         case .json:
@@ -975,8 +1024,14 @@ abstract final class VideoHttp {
   );
 
   /// Fetch raw subtitle body JSON list from URL.
-  static Future<List?> fetchSubtitleBody(String subtitleUrl) async {
-    final res = await Request().get("https:$subtitleUrl");
+  static Future<List?> fetchSubtitleBody(
+    String subtitleUrl, {
+    CancelToken? cancelToken,
+  }) async {
+    final res = await Request().get(
+      subtitleUrl.http2https,
+      cancelToken: cancelToken,
+    );
     return res.data?['body'] as List?;
   }
 

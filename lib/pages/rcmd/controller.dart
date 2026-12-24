@@ -1,24 +1,37 @@
-import 'dart:math';
-
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/http/video.dart';
-import 'package:PiliPlus/models/common/rcmd_mode.dart';
+import 'package:PiliPlus/models/common/rcmd_source.dart';
 import 'package:PiliPlus/models/model_rec_video_item.dart';
 import 'package:PiliPlus/pages/common/common_list_controller.dart';
 import 'package:PiliPlus/services/logger.dart';
+import 'package:PiliPlus/utils/accounts.dart';
+import 'package:PiliPlus/utils/accounts/account.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
+import 'package:collection/collection.dart';
 
-class RcmdController extends CommonListController {
+typedef _RcmdBatchContext = ({
+  Account account,
+  List<RcmdSource> sources,
+  List<Object?> filters,
+});
+
+class RcmdController extends CommonListController<
+    List<BaseRcmdVideoItemModel>, BaseRcmdVideoItemModel> {
   late bool enableSaveLastData = Pref.enableSaveLastData;
-  final RcmdMode rcmdMode = Pref.rcmdMode;
-  bool get appRcmd => rcmdMode == RcmdMode.app;
-
+  List<RcmdSource> rcmdSources = Pref.rcmdSources;
   int? lastRefreshAt;
   late bool savedRcmdTip = Pref.savedRcmdTip;
 
-  // 合并模式专用页码：Web端由基类 page 管理（自动 ++），App端在此自管
-  int _appPage = 0;
-  bool _isFirstPage = false;
+  final _sourcePages = <RcmdSource, int>{};
+  final _pendingVideos = <BaseRcmdVideoItemModel>[];
+  DateTime? _pendingFetchedAt;
+  _RcmdBatchContext? _batchContext;
+  static const _pendingMaxAge = Duration(minutes: 30);
+  double _lastScrollOffset = 0;
+  bool _replaceOnNextBatch = false;
+  bool _refreshRequested = false;
+  Future<void>? _loadingFuture;
+  int _generation = 0;
 
   @override
   bool get isEnd => false;
@@ -26,99 +39,213 @@ class RcmdController extends CommonListController {
   @override
   void onInit() {
     super.onInit();
+    scrollController.addListener(_loadMoreOnScroll);
     page = 0;
-    _appPage = 0;
     queryData();
   }
 
+  void _loadMoreOnScroll() {
+    if (scrollController.positions.length != 1) return;
+    final position = scrollController.position;
+    final movingDown = position.pixels > _lastScrollOffset;
+    _lastScrollOffset = position.pixels;
+    if (Pref.rcmdLoadLimit > 0 && !isLoading && movingDown &&
+        position.extentBefore > 0 && position.extentAfter < 200) {
+      onLoadMore();
+    }
+  }
+
+  Future<LoadingState<List<BaseRcmdVideoItemModel>>> _fetch(
+    RcmdSource source,
+    int freshIdx,
+  ) async {
+    try {
+      return await switch (source) {
+        RcmdSource.app => VideoHttp.rcmdVideoListApp(freshIdx: freshIdx),
+        RcmdSource.web => VideoHttp.rcmdVideoList(freshIdx: freshIdx, ps: 20),
+        RcmdSource.desktop => VideoHttp.rcmdVideoList(
+          freshIdx: freshIdx, ps: 30, desktop: true,
+        ),
+      };
+    } catch (e) {
+      return Error(e.toString());
+    }
+  }
+
   @override
-  Future<LoadingState> customGetData() async {
-    if (rcmdMode != RcmdMode.merged) {
-      // 单源模式
-      _isFirstPage = (page == 0);
-      return appRcmd
-          ? VideoHttp.rcmdVideoListApp(freshIdx: page)
-          : VideoHttp.rcmdVideoList(freshIdx: page, ps: 20);
-    }
-
-    // 合并模式：并行请求
-    _isFirstPage = (page == 0 && _appPage == 0);
+  Future<LoadingState<List<BaseRcmdVideoItemModel>>> customGetData() async {
+    final generation = _generation;
+    final sources = List<RcmdSource>.of(rcmdSources);
     final results = await Future.wait([
-      VideoHttp.rcmdVideoList(freshIdx: page, ps: 20),
-      VideoHttp.rcmdVideoListApp(freshIdx: _appPage),
+      for (final source in sources) _fetch(source, _sourcePages[source] ?? 0),
     ]);
+    if (isClosed || generation != _generation) return const Success([]);
 
-    // 静默降级：一个成功就展示
-    List<BaseRcmdVideoItemModel> webList = [];
-    List<BaseRcmdVideoItemModel> appList = [];
-    if (results[0] case Success(:final response)) {
-      webList = response;
-    } else {
-      logger.w('Web端推荐获取失败: ${results[0]}');
+    final lists = <List<BaseRcmdVideoItemModel>>[];
+    Error? error;
+    for (var i = 0; i < results.length; i++) {
+      switch (results[i]) {
+        case Success(:final response):
+          lists.add(response);
+          _sourcePages[sources[i]] = (_sourcePages[sources[i]] ?? 0) + 1;
+        case Error failure:
+          error = failure;
+          logger.w('${sources[i].label}推荐获取失败: $failure');
+        default:
+      }
     }
-    if (results[1] case Success(:final response)) {
-      appList = response;
-    } else {
-      logger.w('App端推荐获取失败: ${results[1]}');
-    }
+    if (lists.isEmpty) return error ?? const Error('推荐获取失败');
+    if (sources.length == 1) return Success(lists.single);
 
-    // 交错排列 + 按 aid 去重
-    final seen = <int>{};
+    final seen = <String>{};
     final merged = <BaseRcmdVideoItemModel>[];
-    final minLen = min(appList.length, webList.length);
-    for (int i = 0; i < minLen; i++) {
-      if (appList[i].aid != null && seen.add(appList[i].aid!)) {
-        merged.add(appList[i]);
-      }
-      if (webList[i].aid != null && seen.add(webList[i].aid!)) {
-        merged.add(webList[i]);
-      }
-    }
-    // 多出的部分追加到末尾
-    for (int i = minLen; i < appList.length; i++) {
-      if (appList[i].aid != null && seen.add(appList[i].aid!)) {
-        merged.add(appList[i]);
+    for (var index = 0; lists.any((list) => index < list.length); index++) {
+      for (final list in lists) {
+        if (index >= list.length) continue;
+        final item = list[index];
+        final key = item.aid != null ? 'av${item.aid}' : item.bvid;
+        if (key == null || seen.add(key)) merged.add(item);
       }
     }
-    for (int i = minLen; i < webList.length; i++) {
-      if (webList[i].aid != null && seen.add(webList[i].aid!)) {
-        merged.add(webList[i]);
-      }
-    }
-
-    _appPage++; // App端页码自增（Web端由基类 page++ 管理）
-
     return Success(merged);
   }
 
-  @override
-  bool handleError(String? errMsg) {
-    return enableSaveLastData;
+  _RcmdBatchContext _readBatchContext() => (
+    account: Accounts.get(.recommend),
+    sources: List<RcmdSource>.of(rcmdSources),
+    filters: <Object?>[
+      Pref.banWordForRecommend,
+      Pref.banWordForRecommendUpName,
+      Pref.banWordForZone,
+      Pref.minDurationForRcmd,
+      Pref.minPlayForRcmd,
+      Pref.minLikeRatioForRecommend,
+      Pref.exemptFilterForFollowed,
+      Pref.removeBlockedRcmd,
+      Set<int>.of(Pref.blackMids),
+      Pref.whitelistMids.keys.toSet(),
+      Pref.recommendBlockedMids.keys.toSet(),
+    ],
+  );
+
+  bool _hasBatchContextChanged(_RcmdBatchContext context) {
+    final previous = _batchContext;
+    const equality = DeepCollectionEquality();
+    return previous == null || previous.account != context.account ||
+        !equality.equals(previous.sources, context.sources) ||
+        !equality.equals(previous.filters, context.filters);
+  }
+
+  void _invalidateBatchContext(_RcmdBatchContext context) {
+    final accountChanged = _batchContext != null &&
+        _batchContext!.account != context.account;
+    _batchContext = context;
+    _generation++;
+    _pendingVideos.clear();
+    _pendingFetchedAt = null;
+    _sourcePages.clear();
+    page = 0;
+    isLoading = false;
+    _loadingFuture = null;
+    _refreshRequested = false;
+    if (accountChanged) _replaceOnNextBatch = true;
   }
 
   @override
-  void handleListResponse(List dataList) {
-    if (enableSaveLastData && _isFirstPage) {
-      if (loadingState.value case Success(:final response)) {
-        if (response != null && response.isNotEmpty) {
-          if (savedRcmdTip) {
-            lastRefreshAt = dataList.length;
-          }
-          if (response.length > 200) {
-            dataList.addAll(response.take(50));
-          } else {
-            dataList.addAll(response);
-          }
+  Future<void> queryData([bool isRefresh = true]) {
+    if (isClosed) return Future.value();
+    final context = _readBatchContext();
+    if (_hasBatchContextChanged(context)) _invalidateBatchContext(context);
+    if (_loadingFuture != null) {
+      _refreshRequested |= isRefresh;
+      return _loadingFuture!;
+    }
+    return _loadingFuture = _loadBatch(isRefresh);
+  }
+
+  Future<void> _loadBatch(bool isRefresh) async {
+    if (_replaceOnNextBatch ||
+        loadingState.value is! Success<List<BaseRcmdVideoItemModel>?>) {
+      isRefresh = true;
+    }
+    final generation = _generation;
+    isLoading = true;
+    try {
+      if (_pendingFetchedAt != null &&
+          DateTime.now().difference(_pendingFetchedAt!) >= _pendingMaxAge) {
+        _pendingVideos.clear();
+        _pendingFetchedAt = null;
+      }
+      final usePending = _pendingVideos.isNotEmpty;
+      if (isRefresh) {
+        if (!usePending) _sourcePages.clear();
+      }
+      // 缓存也异步交付，避免列表构建时触发加载更多并立即修改响应式列表。
+      final res = await (usePending
+          ? Future.value(Success(_pendingVideos))
+          : customGetData());
+      if (isClosed || generation != _generation) return;
+      isRefresh |= _refreshRequested;
+      final context = _readBatchContext();
+      if (_hasBatchContextChanged(context)) {
+        _invalidateBatchContext(context);
+        return await queryData(isRefresh);
+      }
+      _refreshRequested = false;
+      if (res case Success(:final response)) {
+        if (!usePending) {
+          _pendingVideos.addAll(response);
+          _pendingFetchedAt = DateTime.now();
         }
+        final limit = Pref.rcmdLoadLimit;
+        final count = limit > 0 && limit < _pendingVideos.length
+            ? limit : _pendingVideos.length;
+        final items = _pendingVideos.sublist(0, count);
+        _pendingVideos.removeRange(0, count);
+        if (_pendingVideos.isEmpty) _pendingFetchedAt = null;
+        if (isRefresh) {
+          int? nextRefreshAt;
+          if (enableSaveLastData && !_replaceOnNextBatch) {
+            if (loadingState.value case Success(:final response)) {
+              if (response != null && response.isNotEmpty) {
+                nextRefreshAt = savedRcmdTip ? items.length : null;
+                items.addAll(response.length > 200 ? response.take(50) : response);
+              }
+            }
+          }
+          page = 0;
+          lastRefreshAt = nextRefreshAt;
+          loadingState.value = Success(items);
+        } else if (loadingState.value case Success(:final response)) {
+          response?.addAll(items);
+          loadingState.refresh();
+        }
+        _replaceOnNextBatch = false;
+        page++;
+      } else if (res case Error failure) {
+        if (isRefresh && (_replaceOnNextBatch || !enableSaveLastData ||
+            loadingState.value is! Success<List<BaseRcmdVideoItemModel>?>)) {
+          lastRefreshAt = null;
+          loadingState.value = failure;
+        } else {
+          failure.toast();
+        }
+      }
+    } finally {
+      if (generation == _generation) {
+        isLoading = false;
+        _loadingFuture = null;
       }
     }
   }
 
   @override
   Future<void> onRefresh() {
-    page = 0;
-    _appPage = 0; // 重置 App 端页码
-    isEnd = false;
     return queryData();
+  }
+
+  Future<void> switchSources(List<RcmdSource> sources) {
+    rcmdSources = List.of(sources);
+    return onReload();
   }
 }

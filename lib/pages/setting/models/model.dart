@@ -5,6 +5,7 @@ import 'package:PiliPlus/pages/setting/widgets/select_dialog.dart';
 import 'package:PiliPlus/pages/setting/widgets/switch_item.dart';
 import 'package:PiliPlus/pages/setting/widgets/list_editor_dialog.dart';
 import 'package:PiliPlus/utils/storage.dart';
+import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:flutter/services.dart' show FilteringTextInputFormatter;
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
@@ -230,74 +231,24 @@ class SwitchModel extends SettingsModel {
   );
 }
 
-/// Creates a list-based keyword filter model using ListEditorDialog
-/// Items are stored as newline-separated strings (instead of pipe-separated)
-/// to support regex patterns containing '|' character
-///
 /// 使用 getListBanWordModel 替代了上游的 getBanWordModel
+///
+/// 列表项逐个编译为独立正则（见 `Pref.compileBanWord`），不再拼接成一条
+/// pattern，避免 `\N` 反向引用、具名组与非法项在列表项之间相互影响。
 SettingsModel getListBanWordModel({
   required String title,
   required String key,
-  required ValueChanged<RegExp> onChanged,
+  required ValueChanged<List<RegExp>> onChanged,
   String? banScope,
 }) {
   String banWord = GStorage.setting.get(key, defaultValue: '');
-
-  // Helper function to parse stored data with backward compatibility
-  List<String> parseItems(String data) {
-    if (data.isEmpty) return [];
-
-    // Check if it's the old pipe-separated format (no newlines)
-    // If it contains no newlines but has pipes, it's likely old format
-    if (!data.contains('\n') && data.contains('|')) {
-      // Old format: pipe-separated
-      final parts = data
-          .split('|')
-          .map((e) => e.trim())
-          .where((e) => e.isNotEmpty)
-          .toList();
-
-      // Heuristic: check for complex regex
-      if (parts.length > 1) {
-        final hasComplexRegex = parts.any(
-          (p) =>
-              p.contains('(') ||
-              p.contains('[') ||
-              p.contains('{') ||
-              p.contains('\\') ||
-              p.contains('^') ||
-              p.contains('\$'),
-        );
-
-        if (!hasComplexRegex) {
-          // Old format with simple keywords - migrate
-          return parts;
-        }
-      }
-
-      // Might be a single complex regex pattern - keep as single item
-      return [data];
-    }
-
-    // New format: newline-separated
-    return data
-        .split('\n')
-        .map((e) => e.trim())
-        .where((e) => e.isNotEmpty)
-        .toList();
-  }
-
-  // Helper function to join items using newline
-  String joinItems(List<String> items) {
-    return items.join('\n');
-  }
 
   return NormalModel(
     leading: const Icon(Icons.filter_alt_outlined),
     title: title,
     getSubtitle: () {
       if (banWord.isEmpty) return "点击添加";
-      final items = parseItems(banWord);
+      final items = Pref.parseBanWordItems(banWord);
       final subtitle = items.isEmpty
           ? "点击添加"
           : '${items.length} 个关键词';
@@ -306,36 +257,27 @@ SettingsModel getListBanWordModel({
       return '作用域: $banScope\n$subtitle';
     },
     onTap: (context, setState) async {
-      final items = parseItems(banWord);
-
       final result = await showDialog<List<String>>(
         context: context,
         builder: (context) {
           return ListEditorDialog(
             title: title,
-            initialItems: items,
+            initialItems: Pref.parseBanWordItems(banWord),
             hintText: '输入关键词或正则表达式',
             itemLabel: '关键词',
+            // 每项都是独立正则，非法项在编译时会被跳过，在源头拦下
+            validator: (value) =>
+                Pref.isBanWordPatternValid(value) ? null : '无效的正则表达式',
+            // 已存的历史项不经过 validator，打开时逐项标记
+            patternValidator: Pref.isBanWordPatternValid,
           );
         },
       );
 
       if (result != null) {
-        banWord = joinItems(result);
+        banWord = result.join('\n');
         setState();
-        // Build regex by joining all patterns with alternation
-        final regexPattern = result.isEmpty
-            ? ''
-            : result
-                  .map((item) {
-                    // If the item is already a complex pattern, wrap in non-capturing group
-                    if (item.contains('|') && !item.startsWith('(')) {
-                      return '($item)';
-                    }
-                    return item;
-                  })
-                  .join('|');
-        onChanged(RegExp(regexPattern, caseSensitive: false));
+        onChanged(Pref.compileBanWord(banWord));
         SmartDialog.showToast('已保存');
         GStorage.setting.put(key, banWord);
       }
@@ -378,6 +320,7 @@ SettingsModel getListUidWithNameModel({
             title: title,
             initialItems: items,
             hintText: '输入用户UID',
+            searchHint: '筛选用户名或 UID',
             itemLabel: 'UID',
             keyboardType: TextInputType.number,
             inputFormatters: [FilteringTextInputFormatter.digitsOnly],
@@ -492,15 +435,26 @@ SettingsModel getVideoFilterSelectModel({
   bool isFilter = true,
   String? filterScope,
   ValueChanged<int>? onChanged,
+  ValueGetter<int>? getValue,
+  Future<void> Function(int)? saveValue,
+  String Function(int)? valueLabelBuilder,
+  String Function(int)? subtitleBuilder,
+  String? Function(int)? customValueValidator,
 }) {
   assert(!isFilter || onChanged != null);
-  int value = GStorage.setting.get(key, defaultValue: defaultValue);
+  assert((getValue == null) == (saveValue == null),
+      'getValue 和 saveValue 必须成对提供');
+  final persistValue = saveValue ??
+      (int value) => GStorage.setting.put(key, value);
+  int value = getValue?.call() ??
+      GStorage.setting.get(key, defaultValue: defaultValue);
   return NormalModel(
     title: '$title${isFilter ? '过滤' : ''}',
     leading: const Icon(Icons.timelapse_outlined),
     subtitle: subtitle,
     getSubtitle: subtitle == null
         ? () {
+            if (subtitleBuilder != null) return subtitleBuilder(value);
             if (isFilter) {
               final subtitle = '过滤掉$title小于「$value${suffix ?? ""}」的视频';
               if (filterScope != null) {
@@ -518,10 +472,11 @@ SettingsModel getVideoFilterSelectModel({
           title: '选择$title${isFilter ? '（0即不过滤）' : ''}',
           value: value,
           values:
-              (values
+              (List<int>.of(values)
                     ..addIf(!values.contains(value), value)
                     ..sort())
-                  .map((e) => (e, suffix == null ? e.toString() : '$e $suffix'))
+                  .map((e) => (e, valueLabelBuilder?.call(e) ??
+                      (suffix == null ? e.toString() : '$e $suffix')))
                   .toList()
                 ..add((-1, '自定义')),
         ),
@@ -550,9 +505,18 @@ SettingsModel getVideoFilterSelectModel({
                 ),
                 TextButton(
                   onPressed: () {
-                    // 上游修复：增加了 try-catch 防止解析错误
                     try {
-                      result = int.parse(valueStr);
+                      final parsed = int.tryParse(valueStr);
+                      if (parsed == null) {
+                        SmartDialog.showToast('请输入有效的整数');
+                        return;
+                      }
+                      final error = customValueValidator?.call(parsed);
+                      if (error != null) {
+                        SmartDialog.showToast(error);
+                        return;
+                      }
+                      result = parsed;
                       Get.back();
                     } catch (e) {
                       SmartDialog.showToast(e.toString());
@@ -564,11 +528,17 @@ SettingsModel getVideoFilterSelectModel({
             ),
           );
         }
-        if (result != -1) {
-          value = result!;
-          setState();
+        final selected = result;
+        if (selected != null && selected != -1) {
+          try {
+            await persistValue(selected);
+          } catch (e) {
+            SmartDialog.showToast('保存失败：$e');
+            return;
+          }
+          value = selected;
           onChanged?.call(value);
-          GStorage.setting.put(key, value);
+          if (context.mounted) setState();
         }
       }
     },

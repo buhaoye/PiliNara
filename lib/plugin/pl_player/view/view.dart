@@ -13,6 +13,7 @@ import 'package:PiliPlus/common/widgets/flutter/popup_menu.dart';
 import 'package:PiliPlus/common/widgets/gesture/immediate_tap_gesture_recognizer.dart';
 import 'package:PiliPlus/common/widgets/gesture/mouse_interactive_viewer.dart';
 import 'package:PiliPlus/common/widgets/gesture/player_gesture_recognizer.dart';
+import 'package:PiliPlus/common/widgets/gesture/two_finger_double_tap_gesture_recognizer.dart';
 import 'package:PiliPlus/common/widgets/loading_widget.dart';
 import 'package:PiliPlus/common/widgets/pair.dart';
 import 'package:PiliPlus/common/widgets/player_bar.dart';
@@ -374,6 +375,13 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
       _tapGestureRecognizer = ImmediateTapGestureRecognizer(onTapUp: _onTapUp);
     }
 
+    if (plPlayerController.enableTwoFingerDoubleTapDm) {
+      _twoFingerDoubleTapRecognizer = TwoFingerDoubleTapGestureRecognizer(
+        debugOwner: this,
+        onTwoFingerDoubleTap: _onTwoFingerDoubleTap,
+      );
+    }
+
     _doubleTapGestureRecognizer = DoubleTapGestureRecognizer()
       ..onDoubleTapDown = _onDoubleTapDown
       ..onDoubleTap = _onDoubleTap
@@ -444,6 +452,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
     removeObserverMobile(this);
     _danmakuListener?.cancel();
     _tapGestureRecognizer.dispose();
+    _twoFingerDoubleTapRecognizer?.dispose();
     _longPressRecognizer?.dispose();
     _doubleTapGestureRecognizer.dispose();
     _scaleGestureRecognizer.dispose();
@@ -933,17 +942,8 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
 
       BottomControlType.qa => Obx(
         () {
-          final VideoQuality? currentVideoQa =
-              videoDetailController.currentVideoQa.value;
-          if (currentVideoQa == null) {
-            return const SizedBox.shrink();
-          }
-          final PlayUrlModel videoInfo = videoDetailController.data;
-          if (videoInfo.dash == null) {
-            return const SizedBox.shrink();
-          }
-          final videoFormat = videoInfo.supportFormats!;
-          final availableQa = videoInfo.dash!.video!.availableVideoQualities;
+          final currentVideoQa = videoDetailController.currentVideoQa.value;
+          if (currentVideoQa == null) return const SizedBox.shrink();
           return StaticPopupMenuButton<int>(
             tooltip: '画质',
             requestFocus: false,
@@ -953,6 +953,11 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
             menuItemOuterPadding: EdgeInsets.zero,
             menuItemStateLayerColor: Colors.white,
             itemBuilder: (context) {
+              final videoInfo = videoDetailController.data;
+              if (videoInfo.dash == null) return const [];
+              final videoFormat = videoInfo.supportFormats!;
+              final availableQa =
+                  videoInfo.dash!.video!.availableVideoQualities;
               return List.generate(
                 videoFormat.length,
                 (index) {
@@ -1371,7 +1376,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
           );
           // 音量增强：触达 1.0 时提示再次滑动才能突破
           if (volumeRaw > 1.0 &&
-              !plPlayerController.volumeBoostUnlocked &&
+              !plPlayerController.isVolumeBoostUnlocked &&
               Pref.enableAppVolume &&
               Pref.enableVolumeBoost) {
             SmartDialog.showToast('再次滑动以突破 100%');
@@ -1486,6 +1491,11 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
     });
   }
 
+  void _onTwoFingerDoubleTap() {
+    if (plPlayerController.controlsLock.value) return;
+    plPlayerController.toggleDanmaku(showToast: true);
+  }
+
   /// 淡出动画期间冻结的锁定提示内容（图标 + 文案）
   (Widget?, String) _speedLockToastContent = (null, '');
 
@@ -1504,6 +1514,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
         ..onLongPressCancel = (() =>
             plPlayerController.setLongPressStatus(false, isCancel: true));
   late final ImmediateTapGestureRecognizer _tapGestureRecognizer;
+  TwoFingerDoubleTapGestureRecognizer? _twoFingerDoubleTapRecognizer;
   late final DoubleTapGestureRecognizer _doubleTapGestureRecognizer;
   late final PlayerScaleGestureRecognizer _scaleGestureRecognizer;
 
@@ -1545,6 +1556,9 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
 
     final controlsUnlock = !plPlayerController.controlsLock.value;
     if (PlatformUtils.isMobile) {
+      if (controlsUnlock) {
+        _twoFingerDoubleTapRecognizer?.addPointer(event);
+      }
       _tapGestureRecognizer.addPointer(event);
       if (controlsUnlock) {
         if (!plPlayerController.isLive) {
@@ -1643,7 +1657,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
           );
           // 音量增强：触达 1.0 时提示再次滑动才能突破
           if (volumeRaw > 1.0 &&
-              !plPlayerController.volumeBoostUnlocked &&
+              !plPlayerController.isVolumeBoostUnlocked &&
               Pref.enableAppVolume &&
               Pref.enableVolumeBoost) {
             SmartDialog.showToast('再次滑动以突破 100%');

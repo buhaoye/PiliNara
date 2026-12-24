@@ -45,6 +45,18 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show compute;
 import 'package:protobuf/protobuf.dart';
 
+class HotVideoListData {
+  const HotVideoListData({
+    required this.list,
+    required this.noMore,
+    required this.rawCount,
+  });
+
+  final List<HotVideoItemModel> list;
+  final bool noMore;
+  final int rawCount;
+}
+
 /// view层根据 status 判断渲染逻辑
 abstract final class VideoHttp {
   static List<RegExp> zoneRegExp = Pref.compileBanWord(Pref.banWordForZone);
@@ -262,7 +274,7 @@ abstract final class VideoHttp {
   }
 
   // 最热视频
-  static Future<LoadingState<List<HotVideoItemModel>>> hotVideoList({
+  static Future<LoadingState<HotVideoListData>> hotVideoList({
     required int pn,
     required int ps,
   }) async {
@@ -271,53 +283,66 @@ abstract final class VideoHttp {
       queryParameters: {'pn': pn, 'ps': ps},
     );
     if (res.data['code'] == 0) {
+      final data = res.data['data'];
+      final rawList = data is Map ? data['list'] as List? : null;
+      final noMore =
+          (data is Map && data['no_more'] == true) ||
+          rawList == null ||
+          rawList.isEmpty;
       List<HotVideoItemModel> list = <HotVideoItemModel>[];
       final applyFullFilter = RecommendFilter.applyFilterToHotVideos;
-      final items = res.data['data']['list'] as List;
       final enableTagFilter = RecommendFilter.enableVideoTagFilter;
-      // 先做分区关键词过滤（始终生效，上游原始行为），只给候选视频预取标签
-      final candidates = <dynamic>[];
-      for (final i in items) {
-        if (!RecommendFilter.isWhitelisted(safeToInt(i['owner']?['mid'])) &&
-            enableFilter &&
-            i['tname'] != null &&
-            zoneRegExp.hasMatch(i['tname'])) {
-          continue;
-        }
-        candidates.add(i);
-      }
-      if (enableTagFilter) {
-        // 白名单用户不受标签过滤影响，跳过其标签请求
-        await RecommendFilter.prefetchVideoTags(
-          candidates.map(
-            (i) => RecommendFilter.isWhitelisted(safeToInt(i['owner']?['mid']))
-                ? null
-                : _rawBvid(i),
-          ),
-        );
-      }
-      for (final i in candidates) {
-        final mid = safeToInt(i['owner']?['mid']);
-        final isWhitelisted = RecommendFilter.isWhitelisted(mid);
-        //标签关键词过滤
-        if (enableTagFilter &&
-            !isWhitelisted &&
-            RecommendFilter.filterVideoTags(_rawBvid(i))) {
-          continue;
-        }
-        if (applyFullFilter) {
-          // 开关开启：全局黑名单 + 完整过滤（时长、播放量、点赞率、标题关键词、推荐屏蔽用户）
-          if (!isWhitelisted &&
-              GlobalData().blackMids.contains(i['owner']['mid'])) {
+      if (rawList != null) {
+        // 先做分区关键词过滤（始终生效，上游原始行为），只给候选视频预取标签
+        final candidates = <dynamic>[];
+        for (final i in rawList) {
+          if (!RecommendFilter.isWhitelisted(safeToInt(i['owner']?['mid'])) &&
+              enableFilter &&
+              i['tname'] != null &&
+              zoneRegExp.hasMatch(i['tname'])) {
             continue;
           }
-          final item = HotVideoItemModel.fromJson(i);
-          if (!RecommendFilter.filterAll(item)) list.add(item);
-        } else {
-          list.add(HotVideoItemModel.fromJson(i));
+          candidates.add(i);
+        }
+        if (enableTagFilter) {
+          // 白名单用户不受标签过滤影响，跳过其标签请求
+          await RecommendFilter.prefetchVideoTags(
+            candidates.map(
+              (i) => RecommendFilter.isWhitelisted(safeToInt(i['owner']?['mid']))
+                  ? null
+                  : _rawBvid(i),
+            ),
+          );
+        }
+        for (final i in candidates) {
+          final mid = safeToInt(i['owner']?['mid']);
+          final isWhitelisted = RecommendFilter.isWhitelisted(mid);
+          //标签关键词过滤
+          if (enableTagFilter &&
+              !isWhitelisted &&
+              RecommendFilter.filterVideoTags(_rawBvid(i))) {
+            continue;
+          }
+          if (applyFullFilter) {
+            // 开关开启：全局黑名单 + 完整过滤（时长、播放量、点赞率、标题关键词、推荐屏蔽用户）
+            if (!isWhitelisted &&
+                GlobalData().blackMids.contains(i['owner']['mid'])) {
+              continue;
+            }
+            final item = HotVideoItemModel.fromJson(i);
+            if (!RecommendFilter.filterAll(item)) list.add(item);
+          } else {
+            list.add(HotVideoItemModel.fromJson(i));
+          }
         }
       }
-      return Success(list);
+      return Success(
+        HotVideoListData(
+          list: list,
+          noMore: noMore,
+          rawCount: rawList?.length ?? 0,
+        ),
+      );
     } else {
       return Error(res.data['message']);
     }
@@ -1049,6 +1074,7 @@ abstract final class VideoHttp {
     required int cid,
     dynamic seasonId,
     dynamic epId,
+    CancelToken? cancelToken,
   }) async {
     assert(aid != null || bvid != null);
     final res = await Request().get(
@@ -1060,6 +1086,7 @@ abstract final class VideoHttp {
         'season_id': ?seasonId,
         'ep_id': ?epId,
       }),
+      cancelToken: cancelToken,
     );
     if (res.data['code'] == 0) {
       return Success(PlayInfoData.fromJson(res.data['data']));
@@ -1095,7 +1122,10 @@ abstract final class VideoHttp {
     String subtitleUrl, {
     CancelToken? cancelToken,
   }) async {
-    final res = await Request().get("https:$subtitleUrl", cancelToken: cancelToken);
+    final res = await Request().get(
+      subtitleUrl.http2https,
+      cancelToken: cancelToken,
+    );
     return res.data?['body'] as List?;
   }
 

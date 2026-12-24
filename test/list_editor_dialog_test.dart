@@ -41,7 +41,7 @@ void main() {
     );
     await tester.tap(find.text('打开'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('搜索'));
+    await tester.tap(find.byTooltip('筛选'));
     await tester.pumpAndSettle();
   }
 
@@ -70,7 +70,7 @@ void main() {
     await open(tester, items);
     await search(tester, '目标');
     await tester.enterText(find.byType(TextField).last, '替换');
-    await tester.tap(find.byTooltip('清空搜索'));
+    await tester.tap(find.byTooltip('清空筛选'));
     await tester.pumpAndSettle();
     expect(find.byTooltip('删除'), findsNWidgets(3));
     await tester.tap(find.text('保存'));
@@ -85,7 +85,7 @@ void main() {
     expect(find.text(items.first), findsNothing);
     await search(tester, '123');
     expect(find.text(items.last), findsNothing);
-    await tester.tap(find.byTooltip('退出搜索'));
+    await tester.tap(find.byTooltip('退出筛选'));
     await tester.pumpAndSettle();
     expect(find.byTooltip('删除'), findsNWidgets(2));
     expect(

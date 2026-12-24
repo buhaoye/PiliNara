@@ -275,6 +275,53 @@ void main() {
   });
 
   for (final type in [SearchType.all, SearchType.video]) {
+    testWidgets('$type 全局标签黑名单独立开关、白名单与分页', (tester) async {
+      final previousApply = RecommendFilter.applyVideoTagFilterToSearch;
+      final previousSearch = RecommendFilter.applyFilterToSearch;
+      final previousEnabled = RecommendFilter.enableVideoTagFilter;
+      final previousRegex = RecommendFilter.videoTagRegExp;
+      final previousWhitelist = GlobalData().whitelistMids;
+      addTearDown(() {
+        RecommendFilter.applyVideoTagFilterToSearch = previousApply;
+        RecommendFilter.applyFilterToSearch = previousSearch;
+        RecommendFilter.enableVideoTagFilter = previousEnabled;
+        RecommendFilter.videoTagRegExp = previousRegex;
+        GlobalData().whitelistMids = previousWhitelist;
+      });
+      RecommendFilter.applyVideoTagFilterToSearch = false;
+      RecommendFilter.applyFilterToSearch = false;
+      RecommendFilter.enableVideoTagFilter = true;
+      RecommendFilter.videoTagRegExp = [RegExp(r'^广告$')];
+      GlobalData().whitelistMids = {200: '白名单作者'};
+
+      final blocked = _video('首屏视频', 1, '生活, 广告 ');
+      final exempt = _video('白名单视频', 2, '广告')..owner.mid = 200;
+      final shown = _video('普通视频', 3, '生活');
+      final controller = _SearchController(searchType: type);
+      SearchVideoData firstPage() => SearchVideoData(list: [blocked])
+        ..searchMedia = type == SearchType.all ? [_pgc('保留番剧')] : null;
+
+      controller.seed(firstPage());
+      await _pumpPanel(tester, controller);
+      expect(_visibleVideos(tester), [blocked]);
+
+      RecommendFilter.applyVideoTagFilterToSearch = true;
+      controller.seed(firstPage());
+      await controller.onRefresh();
+      await tester.pumpAndSettle();
+      expect(_visibleVideos(tester), isEmpty);
+      expect(find.text('继续加载'), findsOneWidget);
+      if (type == SearchType.all) {
+        expect(find.byType(SearchPgcItem), findsOneWidget);
+      }
+
+      controller.seed(SearchVideoData(list: [exempt, shown]));
+      await controller.queryData(false);
+      await tester.pumpAndSettle();
+      expect(_visibleVideos(tester), [exempt, shown]);
+      expect(controller.loadingState.value.data, [blocked, exempt, shown]);
+    });
+
     testWidgets('$type 标签过滤接入显示、逐个标签匹配并可清除恢复', (tester) async {
       final shown = _video('标签命中', 1, ' 世界历史 , C++入门 ');
       final titleOnly = _video('历史', 2, '生活');

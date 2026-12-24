@@ -87,10 +87,12 @@ abstract class CommonSearchPanelState<
     if (response == null || response.isEmpty) {
       return HttpError(onReload: controller.onReload);
     }
-    return buildResults(controller.filterKeywords(
-      response, getTitle, getTags: getTags,
-    ));
+    return buildResults(filterResults(response));
   }
+
+  @protected
+  List<T> filterResults(List<T> results) =>
+      controller.filterKeywords(results, getTitle, getTags: getTags);
 
   @protected
   Widget buildResults(List<T> list, {List<Widget> leading = const []}) {

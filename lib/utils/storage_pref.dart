@@ -556,6 +556,9 @@ abstract final class Pref {
   static String get banWordForZone =>
       _setting.get(SettingBoxKey.banWordForZone, defaultValue: '');
 
+  static String get banWordForVideoTag =>
+      _setting.get(SettingBoxKey.banWordForVideoTag, defaultValue: '');
+
   static bool get appRcmd =>
       _setting.get(SettingBoxKey.appRcmd, defaultValue: true);
 
@@ -1253,6 +1256,11 @@ abstract final class Pref {
 
   static bool get applyFilterToSearch => _setting.get(
     SettingBoxKey.applyFilterToSearch,
+    defaultValue: false,
+  );
+
+  static bool get applyVideoTagFilterToSearch => _setting.get(
+    SettingBoxKey.applyVideoTagFilterToSearch,
     defaultValue: false,
   );
 

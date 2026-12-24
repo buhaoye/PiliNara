@@ -79,6 +79,10 @@ class SearchVideoController
   });
 
   @override
+  bool get hasKeywordFilter =>
+      super.hasKeywordFilter || RecommendFilter.searchVideoTagFilterEnabled;
+
+  @override
   void onInit() {
     super.onInit();
     videoDurationType = .all;
